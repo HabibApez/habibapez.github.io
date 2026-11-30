@@ -898,7 +898,7 @@ function calc(){
     : `✅ <span><b>Sin alertas críticas en tus números</b> · ${nRec} nota${nRec === 1 ? '' : 's'} de tu plan y 4 reglas básicas antes de firmar o invertir</span><span class="go">Ver detalles ↓</span>`;
 
   lastReport = {
-    s, p, rows, rungs, alerts: A, musts: M, total, profName: profNames[s.perfil],
+    s, p, pr, rows, rungs, alerts: A, musts: M, total, profName: profNames[s.perfil],
     kpis: {
       run: show(run), runAll: show(runAll), monthlyOut, remDebtInt,
       debtPaid: p.debtPaid, debtHiTotal: p.debtHiTotal,
@@ -1024,6 +1024,22 @@ function pdfClean(html){
     .trim();
 }
 
+function renderPdfChartPng(type, data, plugins, options, w, h){
+  if (typeof Chart === 'undefined') return null;
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  let inst = null;
+  try {
+    inst = new Chart(cv, {
+      type, data, plugins: plugins || [],
+      options: Object.assign({}, options, { responsive: false, animation: false, devicePixelRatio: 2 })
+    });
+    return cv.toDataURL('image/png');
+  } catch(_){ return null; }
+  finally { if (inst) inst.destroy(); }
+}
+
 async function downloadPlanPdf(){
   if (!lastReport) return;
   const btn = $('btnPdf');
@@ -1032,7 +1048,7 @@ async function downloadPlanPdf(){
   btn.textContent = 'Generando PDF...';
   try {
     const jsPDF = await loadJsPdf();
-    const { s, p, rows, rungs, alerts, musts, total, profName, kpis } = lastReport;
+    const { s, p, pr, rows, rungs, alerts, musts, total, profName, kpis } = lastReport;
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
     const PW = 215.9, PH = 279.4, M = 14, CW = PW - 2 * M;
     let y = 0;
@@ -1110,22 +1126,25 @@ async function downloadPlanPdf(){
     });
     y += 26;
 
-    // Section 1: Allocation + Pie chart
+    // Section 1: Allocation + Pie chart (fixed offscreen size so mobile & desktop PDFs match)
     sectionTitle('1. Cómo repartir tu dinero');
-    if (pieChart && pieChart.canvas){
+    const actRows = rows.filter(r => r.a > 0);
+    if (actRows.length && total > 0){
       ensureSpace(46);
-      try {
-        const imgUrl = pieChart.canvas.toDataURL('image/png');
-        const ratio = pieChart.canvas.height / Math.max(pieChart.canvas.width, 1);
-        const pw = 42, ph = Math.min(42, pw * ratio);
-        doc.addImage(imgUrl, 'PNG', M + 2, y, pw, ph);
-      } catch(_){}
+      const pieImg = renderPdfChartPng(
+        'pie',
+        { labels: actRows.map(r => r.l.replace(/^\d+\s·\s/,'')), datasets: [{ data: actRows.map(r => r.a), backgroundColor: actRows.map(r => COLORS[r.k]), borderColor:'#fff', borderWidth:2 }] },
+        [],
+        { plugins: { legend: { display: false } } },
+        320, 320
+      );
+      if (pieImg) doc.addImage(pieImg, 'PNG', M + 2, y, 42, 42);
       let ly = y + 4;
       const lx = M + 50;
       doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
       doc.text(`Capital total: ${fmt(total)}`, lx, ly); ly += 5.5;
       doc.setFont('helvetica', 'normal'); doc.setFontSize(8.2);
-      rows.filter(r => r.a > 0).forEach(r => {
+      actRows.forEach(r => {
         const pct = total ? (100 * r.a / total).toFixed(1) : '0.0';
         doc.text(`${pdfClean(r.l)}: ${fmt(r.a)} (${pct}%)`, lx, ly);
         ly += 5;
@@ -1135,7 +1154,7 @@ async function downloadPlanPdf(){
 
     // Allocation table
     ensureSpace(14);
-    const cols = [M, M + 48, M + 74, M + 136, M + 156, M + 174];
+    const cols = [M, M + 45, M + 69, M + 129, M + 146, M + 163];
     doc.setFillColor(241, 245, 249);
     doc.rect(M, y, CW, 6.5, 'F');
     doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(71, 85, 105);
@@ -1143,17 +1162,20 @@ async function downloadPlanPdf(){
     y += 8;
     doc.setTextColor(29, 36, 51);
     rows.forEach(r => {
-      const instLines = doc.splitTextToSize(pdfClean(r.w), 60);
-      const rowH = Math.max(6.5, instLines.length * 3.6 + 2.5);
+      const destLines = doc.splitTextToSize(pdfClean(r.l), 43);
+      const instLines = doc.splitTextToSize(pdfClean(r.w), 58);
+      const dispLines = doc.splitTextToSize(pdfClean(r.d), CW - 164);
+      const maxLines = Math.max(destLines.length, instLines.length, dispLines.length);
+      const rowH = Math.max(6.5, maxLines * 3.6 + 2.5);
       ensureSpace(rowH + 2);
       doc.setFont('helvetica', 'bold'); doc.setFontSize(7.8);
-      doc.text(doc.splitTextToSize(pdfClean(r.l), 46), cols[0] + 1, y + 3.5);
+      doc.text(destLines, cols[0] + 1, y + 3.5);
       doc.text(fmt(r.a), cols[1] + 1, y + 3.5);
       doc.setFont('helvetica', 'normal'); doc.setFontSize(7.3);
       doc.text(instLines, cols[2] + 1, y + 3.5);
       doc.text(r.g == null ? '-' : (r.a ? f2(r.g) : '-'), cols[3] + 1, y + 3.5);
       doc.text(r.a ? f2(r.n) : '-', cols[4] + 1, y + 3.5);
-      doc.text(pdfClean(r.d), cols[5] + 1, y + 3.5);
+      doc.text(dispLines, cols[5] + 1, y + 3.5);
       y += rowH;
       doc.setDrawColor(235, 238, 242);
       doc.line(M, y - 1, PW - M, y - 1);
@@ -1166,8 +1188,8 @@ async function downloadPlanPdf(){
 
     // Section 2: Maturity ladder
     if (p.col > 0){
+      ensureSpace(34);
       sectionTitle('2. Escalera del colchón de liquidez');
-      ensureSpace(22);
       const rw = (CW - 9) / 4;
       rungs.forEach((b, i) => {
         const x = M + i * (rw + 3);
@@ -1204,17 +1226,26 @@ async function downloadPlanPdf(){
       y += 3;
     }
 
-    // Section 4: 3-Year Projection chart
-    if (chart && chart.canvas){
+    // Section 4: 3-Year Projection chart (fixed desktop aspect ratio 820x300 so mobile PDFs stay crisp and proportional)
+    if (pr && pr.labels){
+      const chW = CW, chH = chW * (300 / 820);
+      ensureSpace(chH + 18);
       sectionTitle(`Proyección a 3 años (estrés: ${s.stress} meses sin empleo, ${kpis.nwLabel})`);
-      try {
-        const imgUrl = chart.canvas.toDataURL('image/png');
-        const ratio = chart.canvas.height / Math.max(chart.canvas.width, 1);
-        const chW = CW, chH = Math.min(72, chW * ratio);
-        ensureSpace(chH + 6);
-        doc.addImage(imgUrl, 'PNG', M, y, chW, chH);
+      const lineImg = renderPdfChartPng(
+        'line',
+        { labels: pr.labels, datasets: [
+          { label:'Con el plan sugerido', data:pr.plan, borderColor:'#0f766e', backgroundColor:'rgba(15,118,110,.10)', fill:true, tension:.25, pointRadius:0 },
+          { label:'Sin plan (cuenta sin rendimiento; solo pagas intereses de tus deudas caras)', data:pr.base, borderColor:'#b42318', borderDash:[6,4], tension:.25, pointRadius:0 }
+        ]},
+        [jobLine],
+        { plugins: { jobLine: { m: s.stress }, legend: { labels: { boxWidth: 14 } } },
+          scales: { y: { ticks: { callback: v => fmt(v) } }, x: { ticks: { maxTicksLimit: 10 } } } },
+        820, 300
+      );
+      if (lineImg){
+        doc.addImage(lineImg, 'PNG', M, y, chW, chH);
         y += chH + 5;
-      } catch(_){}
+      }
     }
 
     // Section 5: Alerts and baseline rules
