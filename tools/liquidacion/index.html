@@ -687,7 +687,7 @@ function draw(pr, stress){
   if (typeof Chart === 'undefined'){ chartFallback('chart', 'No se pudo cargar la gráfica de proyección (sin conexión al CDN). Los cálculos y tablas siguen funcionando.'); return; }
   const data = {labels: pr.labels, datasets: [
     {label:'Con el plan sugerido', data:pr.plan, borderColor:'#0f766e', backgroundColor:'rgba(15,118,110,.10)', fill:true, tension:.25, pointRadius:0},
-    {label:'Sin plan (cuenta sin rendimiento; solo pagas intereses de tus deudas caras)', data:pr.base, borderColor:'#b42318', borderDash:[6,4], tension:.25, pointRadius:0}
+    {label:'Sin plan (cuenta sin rendimiento)', data:pr.base, borderColor:'#b42318', borderDash:[6,4], tension:.25, pointRadius:0}
   ]};
   if (chart){ chart.data = data; chart.options.plugins.jobLine.m = stress; chart.update(); return; }
   chart = new Chart($('chart'), {type:'line', data, plugins:[jobLine], options:{responsive:true, maintainAspectRatio:false, interaction:{mode:'index', intersect:false},
@@ -773,7 +773,11 @@ function calc(){
 
   // Allocation table and chart
   const total = s.monto + s.ahorro;
-  const lpDesc = Object.entries(PROF[s.perfil]).map(([k,v]) => `${Math.round(v*100)}% ${R[k].sh}`).join(' · ');
+  const lpC2y = p.buckets.find(b => b.g === 'lp' && b.def === 'c2y');
+  const hasLpSof = lpC2y && lpC2y.hold.some(h => h.sof != null);
+  const hasLpC2y = lpC2y && lpC2y.hold.some(h => h.k === 'c2y');
+  const lpLabel = k => (k !== 'c2y' || !hasLpSof) ? R[k].sh : (hasLpC2y ? 'Renta fija nominal (CETES 2 años + SOFIPO)' : 'Renta fija nominal (SOFIPO en vez de CETES 2 años)');
+  const lpDesc = Object.entries(PROF[s.perfil]).map(([k,v]) => `${Math.round(v*100)}% ${lpLabel(k)}`).join(' · ');
   const paidTxt = p.paid.filter(d => d.p > 0).map(d => `<div class="inst"><b>${esc(d.n)}</b> (${d.r}%): ${fmt(d.p)}</div>`).join('');
   const cheapTxt = p.cheap.length ? `<div class="hint">No se adelantan (tasa menor a ${s.umbral}%): ${p.cheap.map(d => `${esc(d.n)} ${d.r}%`).join(', ')}. Su mensualidad va en tus gastos fijos.</div>` : '';
   const rows = [
@@ -1012,7 +1016,7 @@ function loadJsPdf(){
 
 function pdfClean(html){
   const tmp = document.createElement('div');
-  tmp.innerHTML = String(html || '');
+  tmp.innerHTML = String(html || '').replace(/<br\s*\/?>|<\/(?:div|p|li)>/gi, ' $&');
   return (tmp.textContent || '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/\u2192/g, '->')
@@ -1024,6 +1028,37 @@ function pdfClean(html){
     .trim();
 }
 
+/* Parse the "Dónde invertirlo" HTML cell into styled PDF blocks (bold instrument title + muted description) */
+function parseWhereBlocks(html){
+  const tmp = document.createElement('div');
+  tmp.innerHTML = String(html || '');
+  const blocks = [];
+  const children = [...tmp.children];
+  if (!children.length){
+    const txt = pdfClean(html);
+    if (txt) blocks.push({ kind: 'main', text: txt });
+    return blocks;
+  }
+  children.forEach(el => {
+    if (el.classList.contains('inst')){
+      const clone = el.cloneNode(true);
+      const hintEl = clone.querySelector('.hint');
+      const hintTxt = hintEl ? pdfClean(hintEl.innerHTML) : '';
+      if (hintEl) hintEl.remove();
+      const titleTxt = pdfClean(clone.innerHTML);
+      if (titleTxt) blocks.push({ kind: 'inst', text: '- ' + titleTxt });
+      if (hintTxt) blocks.push({ kind: 'hint', text: hintTxt, indent: 2.2 });
+    } else if (el.classList.contains('hint')){
+      const txt = pdfClean(el.innerHTML);
+      if (txt) blocks.push({ kind: 'note', text: txt });
+    } else {
+      const txt = pdfClean(el.innerHTML);
+      if (txt) blocks.push({ kind: 'main', text: txt });
+    }
+  });
+  return blocks;
+}
+
 function renderPdfChartPng(type, data, plugins, options, w, h){
   if (typeof Chart === 'undefined') return null;
   const cv = document.createElement('canvas');
@@ -1033,7 +1068,7 @@ function renderPdfChartPng(type, data, plugins, options, w, h){
   try {
     inst = new Chart(cv, {
       type, data, plugins: plugins || [],
-      options: Object.assign({}, options, { responsive: false, animation: false, devicePixelRatio: 2 })
+      options: Object.assign({}, options, { responsive: false, maintainAspectRatio: false, animation: false, devicePixelRatio: 2 })
     });
     return cv.toDataURL('image/png');
   } catch(_){ return null; }
@@ -1162,17 +1197,43 @@ async function downloadPlanPdf(){
     y += 8;
     doc.setTextColor(29, 36, 51);
     rows.forEach(r => {
-      const destLines = doc.splitTextToSize(pdfClean(r.l), 43);
-      const instLines = doc.splitTextToSize(pdfClean(r.w), 58);
-      const dispLines = doc.splitTextToSize(pdfClean(r.d), CW - 164);
-      const maxLines = Math.max(destLines.length, instLines.length, dispLines.length);
-      const rowH = Math.max(6.5, maxLines * 3.6 + 2.5);
-      ensureSpace(rowH + 2);
       doc.setFont('helvetica', 'bold'); doc.setFontSize(7.8);
+      const destLines = doc.splitTextToSize(pdfClean(r.l), 43);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.3);
+      const dispLines = doc.splitTextToSize(pdfClean(r.d), CW - 164);
+
+      const whereBlocks = parseWhereBlocks(r.w).map((blk, idx) => {
+        const isBold = blk.kind === 'inst';
+        const fs = blk.kind === 'hint' ? 6.6 : (blk.kind === 'note' ? 6.9 : 7.4);
+        const lh = blk.kind === 'hint' ? 3.1 : 3.4;
+        const indent = blk.indent || 0;
+        const gapBefore = idx > 0 && (blk.kind === 'inst' || blk.kind === 'note') ? 1.6 : 0;
+        doc.setFont('helvetica', isBold ? 'bold' : 'normal');
+        doc.setFontSize(fs);
+        const lines = doc.splitTextToSize(blk.text, 58 - indent);
+        return { ...blk, isBold, fs, lh, indent, gapBefore, lines };
+      });
+      const whereH = whereBlocks.reduce((acc, b) => acc + b.gapBefore + b.lines.length * b.lh, 0);
+      const sideH = Math.max(destLines.length, dispLines.length) * 3.6;
+      const rowH = Math.max(6.5, Math.max(whereH, sideH) + 3.2);
+      ensureSpace(rowH + 2);
+
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(7.8); doc.setTextColor(29, 36, 51);
       doc.text(destLines, cols[0] + 1, y + 3.5);
       doc.text(fmt(r.a), cols[1] + 1, y + 3.5);
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.3);
-      doc.text(instLines, cols[2] + 1, y + 3.5);
+
+      let wy = y + 3.5;
+      whereBlocks.forEach(b => {
+        wy += b.gapBefore;
+        doc.setFont('helvetica', b.isBold ? 'bold' : 'normal');
+        doc.setFontSize(b.fs);
+        if (b.kind === 'hint' || b.kind === 'note') doc.setTextColor(100, 116, 139);
+        else doc.setTextColor(29, 36, 51);
+        doc.text(b.lines, cols[2] + 1 + b.indent, wy);
+        wy += b.lines.length * b.lh;
+      });
+
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.3); doc.setTextColor(29, 36, 51);
       doc.text(r.g == null ? '-' : (r.a ? f2(r.g) : '-'), cols[3] + 1, y + 3.5);
       doc.text(r.a ? f2(r.n) : '-', cols[4] + 1, y + 3.5);
       doc.text(dispLines, cols[5] + 1, y + 3.5);
@@ -1216,31 +1277,31 @@ async function downloadPlanPdf(){
       sectionTitle('3. SOFIPOs evaluadas');
       const cap = capSof();
       p.S.forEach(o => {
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(29, 36, 51);
         const line = `${o.n} | Tasa: ${f2(o.r)} | Plazo: ${PLAZOS[o.p]} | Asignado: ${fmt(o.used)} (${Math.round(100*o.used/cap)}% de Prosofipo ${fmt(cap)})`;
         const wrapped = doc.splitTextToSize(pdfClean(line), CW - 2);
         ensureSpace(wrapped.length * 4 + 2);
-        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(29, 36, 51);
         doc.text(wrapped, M + 1, y);
         y += wrapped.length * 4 + 1.5;
       });
       y += 3;
     }
 
-    // Section 4: 3-Year Projection chart (fixed desktop aspect ratio 820x300 so mobile PDFs stay crisp and proportional)
+    // Section 4: 3-Year Projection chart (fixed desktop aspect ratio 960x340 so mobile PDFs stay crisp and proportional)
     if (pr && pr.labels){
-      const chW = CW, chH = chW * (300 / 820);
+      const chW = CW, chH = chW * (340 / 960);
       ensureSpace(chH + 18);
       sectionTitle(`Proyección a 3 años (estrés: ${s.stress} meses sin empleo, ${kpis.nwLabel})`);
       const lineImg = renderPdfChartPng(
         'line',
         { labels: pr.labels, datasets: [
           { label:'Con el plan sugerido', data:pr.plan, borderColor:'#0f766e', backgroundColor:'rgba(15,118,110,.10)', fill:true, tension:.25, pointRadius:0 },
-          { label:'Sin plan (cuenta sin rendimiento; solo pagas intereses de tus deudas caras)', data:pr.base, borderColor:'#b42318', borderDash:[6,4], tension:.25, pointRadius:0 }
+          { label:'Sin plan (cuenta sin rendimiento)', data:pr.base, borderColor:'#b42318', borderDash:[6,4], tension:.25, pointRadius:0 }
         ]},
         [jobLine],
-        { plugins: { jobLine: { m: s.stress }, legend: { labels: { boxWidth: 14 } } },
-          scales: { y: { ticks: { callback: v => fmt(v) } }, x: { ticks: { maxTicksLimit: 10 } } } },
-        820, 300
+        { plugins: { jobLine: { m: s.stress }, legend: { labels: { boxWidth: 14, font: { size: 11 } } } },
+          scales: { y: { ticks: { font: { size: 11 }, callback: v => fmt(v) } }, x: { ticks: { font: { size: 11 }, maxTicksLimit: 10 } } } },
+        960, 340
       );
       if (lineImg){
         doc.addImage(lineImg, 'PNG', M, y, chW, chH);
@@ -1251,6 +1312,7 @@ async function downloadPlanPdf(){
     // Section 5: Alerts and baseline rules
     sectionTitle('Alertas de tu simulación y reglas básicas');
     const drawBox = (text, rgbBg, rgbBar) => {
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(29, 36, 51);
       const lines = doc.splitTextToSize(pdfClean(text), CW - 7);
       const h = lines.length * 3.8 + 4;
       ensureSpace(h + 2);
