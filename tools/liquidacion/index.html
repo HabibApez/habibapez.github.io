@@ -165,11 +165,10 @@ footer a{color:var(--brand)}
   .kpis{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:8px;margin-bottom:8px}
   .kpi{box-shadow:none;padding:8px}
   .rep-viz{grid-template-columns:165px minmax(0,1fr)!important;gap:12px;padding:8px;margin:4px 0 8px}
-  .pie-box{height:auto!important;max-width:165px;text-align:center}
-  .chart-box{height:auto!important;width:100%;margin-bottom:8px;text-align:center}
-  .pie-box canvas,.chart-box canvas{display:none!important}
+  .pie-box{height:155px!important;max-width:165px;text-align:center}
+  .chart-box{height:195px!important;width:100%;margin-bottom:8px;text-align:center}
   .pie-box .print-chart{display:block!important;width:155px!important;height:auto!important;max-height:155px!important;margin:0 auto;object-fit:contain}
-  .chart-box .print-chart{display:block!important;width:100%!important;height:auto!important;max-height:200px!important;margin:0 auto;object-fit:contain}
+  .chart-box .print-chart{display:block!important;width:100%!important;height:auto!important;max-height:195px!important;margin:0 auto;object-fit:contain}
   .ladder{height:155px;margin-top:6px}
   .alert{padding:6px 9px;margin-bottom:5px;font-size:.82rem}
   th,td{padding:5px 4px}
@@ -518,7 +517,7 @@ const NEWDEBT = {
 };
 let debts = [{n:'Tarjeta de crédito', s:35000, r:58}, {n:'Crédito automotriz', s:120000, r:14}];
 let sofs  = [{n:'SOFIPO A (ejemplo)', r:7.5, p:0, tope:0}, {n:'SOFIPO B (ejemplo)', r:8.8, p:90, tope:100000}];
-let postTouched = false;
+let postTouched = false, lastReport = null;
 
 const $ = id => document.getElementById(id);
 const num = el => parseFloat(String((typeof el === 'string' ? $(el) : el).value).replace(/[^\d.\-]/g, '')) || 0;
@@ -898,6 +897,15 @@ function calc(){
     ? `⚠️ <span>Tu simulación tiene <b>${nBad} alerta${nBad === 1 ? '' : 's'} importante${nBad === 1 ? '' : 's'}</b> y ${nRec} nota${nRec === 1 ? '' : 's'} sobre tu plan</span><span class="go">Revisar ↓</span>`
     : `✅ <span><b>Sin alertas críticas en tus números</b> · ${nRec} nota${nRec === 1 ? '' : 's'} de tu plan y 4 reglas básicas antes de firmar o invertir</span><span class="go">Ver detalles ↓</span>`;
 
+  lastReport = {
+    s, p, rows, rungs, alerts: A, musts: M, total, profName: profNames[s.perfil],
+    kpis: {
+      run: show(run), runAll: show(runAll), monthlyOut, remDebtInt,
+      debtPaid: p.debtPaid, debtHiTotal: p.debtHiTotal,
+      saveYr: p.paid.reduce((a,d) => a + d.p*d.r/100, 0),
+      nw3y: last, nwDiff: diff, nwLabel: $('real').checked ? 'pesos de hoy' : 'pesos nominales'
+    }
+  };
   draw(pr, s.stress);
 }
 
@@ -989,31 +997,267 @@ document.addEventListener('click', e => {
 });
 
 $('lUse').onclick = () => { $('monto').value = grp3(lft()); calc(); };
-let printReady = false;
-function syncPrintCharts(){
-  const tasks = [pieChart, chart].map(inst => {
-    if (!inst || !inst.canvas) return Promise.resolve();
-    const box = inst.canvas.parentElement;
-    if (!box) return Promise.resolve();
-    let img = box.querySelector('img.print-chart');
-    if (!img){ img = document.createElement('img'); img.className = 'print-chart'; img.alt = ''; box.appendChild(img); }
-    try {
-      inst.update('none');
-      const url = inst.toBase64Image('image/png', 1);
-      if (img.src === url && img.complete) return Promise.resolve();
-      img.src = url;
-      return img.decode ? img.decode().catch(() => {}) : Promise.resolve();
-    } catch(_){ return Promise.resolve(); }
+
+/* Direct client-side PDF generation via lazy-loaded jsPDF (avoids browser print-dialog hangs/crashes) */
+function loadJsPdf(){
+  if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve(window.jspdf.jsPDF);
+  return new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
+    sc.onload = () => (window.jspdf && window.jspdf.jsPDF) ? resolve(window.jspdf.jsPDF) : reject(new Error('jsPDF missing'));
+    sc.onerror = () => reject(new Error('jsPDF load failed'));
+    document.head.appendChild(sc);
   });
-  return Promise.all(tasks);
 }
-window.addEventListener('beforeprint', () => { if (!printReady) syncPrintCharts(); });
-window.addEventListener('afterprint', () => { printReady = false; });
-$('btnPdf').addEventListener('click', async e => {
+
+function pdfClean(html){
+  const tmp = document.createElement('div');
+  tmp.innerHTML = String(html || '');
+  return (tmp.textContent || '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2192/g, '->')
+    .replace(/\u2248/g, '~')
+    .replace(/\u2713/g, 'OK')
+    .replace(/\u221E/g, 'Infinito')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function downloadPlanPdf(){
+  if (!lastReport) return;
+  const btn = $('btnPdf');
+  const origTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Generando PDF...';
+  try {
+    const jsPDF = await loadJsPdf();
+    const { s, p, rows, rungs, alerts, musts, total, profName, kpis } = lastReport;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+    const PW = 215.9, PH = 279.4, M = 14, CW = PW - 2 * M;
+    let y = 0;
+
+    const ensureSpace = h => {
+      if (y + h > PH - 16){ doc.addPage(); y = M; }
+    };
+    const sectionTitle = title => {
+      ensureSpace(12);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(15, 118, 110);
+      doc.text(pdfClean(title), M, y);
+      y += 2;
+      doc.setDrawColor(228, 231, 236);
+      doc.line(M, y, PW - M, y);
+      y += 5;
+      doc.setTextColor(29, 36, 51);
+    };
+
+    // Header banner
+    doc.setFillColor(15, 118, 110);
+    doc.rect(0, 0, PW, 26, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.text('Plan de distribución de tu liquidación (México)', M, 11);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    const pillTxt = pdfClean($('ratesPill')?.textContent || '');
+    doc.text(`Generado el ${new Date().toLocaleDateString('es-MX')}  |  ${pillTxt}  |  habibapez.github.io/tools/liquidacion/`, M, 18.5);
+    y = 32;
+
+    // Input summary box
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(228, 231, 236);
+    doc.roundedRect(M, y, CW, 17, 2, 2, 'FD');
+    doc.setTextColor(29, 36, 51);
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Parámetros de tu simulación:', M + 3, y + 5);
+    doc.setFont('helvetica', 'normal');
+    const line1 = `Liquidación: ${fmt(s.monto)}  |  Ahorro previo: ${fmt(s.ahorro)} (${s.ahorroIn ? 'incluido' : 'por separado'})  |  Gasto mensual neto: ${fmt(p.need)}`;
+    const line2 = `Búsqueda: ${s.meses} meses (estrés: ${s.stress} m)  |  Efectivo inmediato: ${s.mesesEf} m  |  Perfil LP: ${profName}  |  Inflación: ${f2(P.inf)}  |  ISR ret.: ${f2(P.ret)}`;
+    doc.text(pdfClean(line1), M + 3, y + 10.2);
+    doc.text(pdfClean(line2), M + 3, y + 14.5);
+    y += 22;
+
+    // 4 KPI cards
+    const kpiData = [
+      ['Meses que aguantas', kpis.run, kpis.monthlyOut > 0 ? `${kpis.runAll} con LP (${fmt(kpis.monthlyOut)}/mes)` : 'Otros ingresos cubren'],
+      ['Deuda cara liquidada', fmt(kpis.debtPaid), kpis.debtHiTotal ? `${Math.round(100*kpis.debtPaid/kpis.debtHiTotal)}% de ${fmt(kpis.debtHiTotal)}` : 'Sin deuda cara'],
+      ['Intereses ahorrados/año', fmt(kpis.saveYr), 'Rendimiento garantizado'],
+      ['Patrimonio en 3 años', fmt(kpis.nw3y), `${kpis.nwDiff >= 0 ? '+' : ''}${fmt(kpis.nwDiff)} vs sin plan (${kpis.nwLabel})`]
+    ];
+    const kw = (CW - 9) / 4;
+    kpiData.forEach((k, i) => {
+      const x = M + i * (kw + 3);
+      doc.setFillColor(i === 0 ? 240 : 255, i === 0 ? 253 : 255, i === 0 ? 250 : 255);
+      doc.setDrawColor(i === 0 ? 153 : 228, i === 0 ? 246 : 231, i === 0 ? 228 : 236);
+      doc.roundedRect(x, y, kw, 20, 2, 2, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(102, 112, 133);
+      doc.text(pdfClean(k[0]), x + 2.5, y + 5);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(29, 36, 51);
+      doc.text(pdfClean(k[1]), x + 2.5, y + 11.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(102, 112, 133);
+      const sub = doc.splitTextToSize(pdfClean(k[2]), kw - 5);
+      doc.text(sub.slice(0, 2), x + 2.5, y + 15.5);
+    });
+    y += 26;
+
+    // Section 1: Allocation + Pie chart
+    sectionTitle('1. Cómo repartir tu dinero');
+    if (pieChart && pieChart.canvas){
+      ensureSpace(46);
+      try {
+        const imgUrl = pieChart.canvas.toDataURL('image/png');
+        const ratio = pieChart.canvas.height / Math.max(pieChart.canvas.width, 1);
+        const pw = 42, ph = Math.min(42, pw * ratio);
+        doc.addImage(imgUrl, 'PNG', M + 2, y, pw, ph);
+      } catch(_){}
+      let ly = y + 4;
+      const lx = M + 50;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+      doc.text(`Capital total: ${fmt(total)}`, lx, ly); ly += 5.5;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.2);
+      rows.filter(r => r.a > 0).forEach(r => {
+        const pct = total ? (100 * r.a / total).toFixed(1) : '0.0';
+        doc.text(`${pdfClean(r.l)}: ${fmt(r.a)} (${pct}%)`, lx, ly);
+        ly += 5;
+      });
+      y = Math.max(y + 45, ly + 2);
+    }
+
+    // Allocation table
+    ensureSpace(14);
+    const cols = [M, M + 48, M + 74, M + 136, M + 156, M + 174];
+    doc.setFillColor(241, 245, 249);
+    doc.rect(M, y, CW, 6.5, 'F');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(71, 85, 105);
+    ['Destino', 'Monto', 'Dónde invertirlo', 'Bruta', 'Neta*', 'Disponib.'].forEach((h, i) => doc.text(h, cols[i] + 1, y + 4.5));
+    y += 8;
+    doc.setTextColor(29, 36, 51);
+    rows.forEach(r => {
+      const instLines = doc.splitTextToSize(pdfClean(r.w), 60);
+      const rowH = Math.max(6.5, instLines.length * 3.6 + 2.5);
+      ensureSpace(rowH + 2);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(7.8);
+      doc.text(doc.splitTextToSize(pdfClean(r.l), 46), cols[0] + 1, y + 3.5);
+      doc.text(fmt(r.a), cols[1] + 1, y + 3.5);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.3);
+      doc.text(instLines, cols[2] + 1, y + 3.5);
+      doc.text(r.g == null ? '-' : (r.a ? f2(r.g) : '-'), cols[3] + 1, y + 3.5);
+      doc.text(r.a ? f2(r.n) : '-', cols[4] + 1, y + 3.5);
+      doc.text(pdfClean(r.d), cols[5] + 1, y + 3.5);
+      y += rowH;
+      doc.setDrawColor(235, 238, 242);
+      doc.line(M, y - 1, PW - M, y - 1);
+    });
+    doc.setFontSize(7); doc.setTextColor(102, 112, 133);
+    const fn = doc.splitTextToSize(`*Neta = tasa bruta - retención de ISR de ${f2(P.ret)} anual sobre el capital. SOFIPOs sin retención hasta el monto exento. En bolsa aplica 10% ISR sobre ganancia real al vender.`, CW);
+    ensureSpace(fn.length * 3.4 + 3);
+    doc.text(fn, M, y + 2.5);
+    y += fn.length * 3.4 + 6;
+
+    // Section 2: Maturity ladder
+    if (p.col > 0){
+      sectionTitle('2. Escalera del colchón de liquidez');
+      ensureSpace(22);
+      const rw = (CW - 9) / 4;
+      rungs.forEach((b, i) => {
+        const x = M + i * (rw + 3);
+        const ms = b.months.length ? `Mes ${b.months[0]}${b.months.length > 1 ? '-' + b.months[b.months.length - 1] : ''}` : 'Sin asignar';
+        doc.setFillColor(b.amt > 0 ? 238 : 248, b.amt > 0 ? 242 : 250, b.amt > 0 ? 255 : 252);
+        doc.setDrawColor(199, 210, 254);
+        doc.roundedRect(x, y, rw, 19, 2, 2, 'FD');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(55, 48, 163);
+        doc.text(`Plazo ${LADDER[b.rung]}`, x + 2.5, y + 5);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(100, 116, 139);
+        doc.text(ms, x + 2.5, y + 9);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(29, 36, 51);
+        doc.text(fmt(b.amt), x + 2.5, y + 14);
+        if (b.amt > 0){
+          doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(71, 85, 105);
+          doc.text(pdfClean(b.hold.map(h => `${p.hName(h)} ${f2(p.hGross(h))}`).join(', ')).slice(0, 32), x + 2.5, y + 17.5);
+        }
+      });
+      y += 24;
+    }
+
+    // Section 3: SOFIPOs (if any)
+    if (sofs.length){
+      sectionTitle('3. SOFIPOs evaluadas');
+      const cap = capSof();
+      p.S.forEach(o => {
+        const line = `${o.n} | Tasa: ${f2(o.r)} | Plazo: ${PLAZOS[o.p]} | Asignado: ${fmt(o.used)} (${Math.round(100*o.used/cap)}% de Prosofipo ${fmt(cap)})`;
+        const wrapped = doc.splitTextToSize(pdfClean(line), CW - 2);
+        ensureSpace(wrapped.length * 4 + 2);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(29, 36, 51);
+        doc.text(wrapped, M + 1, y);
+        y += wrapped.length * 4 + 1.5;
+      });
+      y += 3;
+    }
+
+    // Section 4: 3-Year Projection chart
+    if (chart && chart.canvas){
+      sectionTitle(`Proyección a 3 años (estrés: ${s.stress} meses sin empleo, ${kpis.nwLabel})`);
+      try {
+        const imgUrl = chart.canvas.toDataURL('image/png');
+        const ratio = chart.canvas.height / Math.max(chart.canvas.width, 1);
+        const chW = CW, chH = Math.min(72, chW * ratio);
+        ensureSpace(chH + 6);
+        doc.addImage(imgUrl, 'PNG', M, y, chW, chH);
+        y += chH + 5;
+      } catch(_){}
+    }
+
+    // Section 5: Alerts and baseline rules
+    sectionTitle('Alertas de tu simulación y reglas básicas');
+    const drawBox = (text, rgbBg, rgbBar) => {
+      const lines = doc.splitTextToSize(pdfClean(text), CW - 7);
+      const h = lines.length * 3.8 + 4;
+      ensureSpace(h + 2);
+      doc.setFillColor(...rgbBg);
+      doc.rect(M, y, CW, h, 'F');
+      doc.setFillColor(...rgbBar);
+      doc.rect(M, y, 1.5, h, 'F');
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(29, 36, 51);
+      doc.text(lines, M + 4, y + 4);
+      y += h + 2;
+    };
+    alerts.forEach(([c, t]) => {
+      if (c === 'bad') drawBox(t, [254, 243, 242], [180, 35, 24]);
+      else if (c === 'ok') drawBox(t, [240, 253, 250], [15, 118, 110]);
+      else drawBox(t, [255, 251, 235], [180, 83, 9]);
+    });
+    musts.forEach(([t]) => drawBox(t, [239, 246, 255], [29, 78, 216]));
+
+    // Footer on every page
+    const pageCount = doc.getNumberOfPages();
+    for (let i = 1; i <= pageCount; i++){
+      doc.setPage(i);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(102, 112, 133);
+      doc.text('Herramienta educativa. No es asesoría financiera, fiscal ni legal. Consulta a la PROFEDET gratis antes de firmar.', M, PH - 8);
+      doc.text(`Página ${i} de ${pageCount}`, PW - M, PH - 8, { align: 'right' });
+    }
+
+    doc.save('plan-liquidacion-mexico.pdf');
+  } catch(err){
+    alert('No se pudo generar el PDF automáticamente (verifica tu conexión). Puedes usar Ctrl+P para imprimir o guardar como PDF.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  }
+}
+$('btnPdf').addEventListener('click', e => {
   e.preventDefault();
-  await syncPrintCharts();
-  printReady = true;
-  window.print();
+  downloadPlanPdf();
 });
 
 renderDebts(); renderSofs(); lft(); calc();
