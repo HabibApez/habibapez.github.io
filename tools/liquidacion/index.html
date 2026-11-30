@@ -156,7 +156,7 @@ footer a{color:var(--brand)}
   header .sub{font-size:.85rem}
   header .pill{margin-top:6px;font-size:.7rem;padding:2px 8px}
   main{margin-top:8px}
-  .top-by,#inputs,.jump,.strip,.btn-pdf,.why,#proyeccion label,#proyeccion input,#porque,#tasas,.author-box .links{display:none!important}
+  .top-by,#inputs,.jump,.strip,.btn-pdf,.why,#proyeccion label,#proyeccion input,#porque,#tasas,.author-box .links,#visitCount{display:none!important}
   .print-only{display:block!important}
   .grid{display:block}
   .card{box-shadow:none;margin-bottom:8px;padding:10px;border-radius:10px}
@@ -477,7 +477,7 @@ footer a{color:var(--brand)}
   <p><b>Aviso:</b> herramienta educativa. No es asesoría financiera, fiscal ni legal. Los resultados son estimaciones basadas en los supuestos que aparecen arriba. Las SOFIPOs que agregas las eliges tú: el simulador no recomienda instituciones. Antes de firmar tu finiquito, consulta a la <a href="https://www.gob.mx/profedet" target="_blank" rel="noopener">PROFEDET</a> (es gratis).</p>
   <p>Fuentes: <a href="https://www.banxico.org.mx/SieInternet/" target="_blank" rel="noopener">Banxico SIE</a> · <a href="https://www.cetesdirecto.com" target="_blank" rel="noopener">cetesdirecto</a> · <a href="https://www.diputados.gob.mx/LeyesBiblio/pdf/LIF_2026.pdf" target="_blank" rel="noopener">LIF 2026</a> · <a href="https://www.diputados.gob.mx/LeyesBiblio/pdf/LFT.pdf" target="_blank" rel="noopener">LFT</a> · <a href="https://www.diputados.gob.mx/LeyesBiblio/pdf/LISR.pdf" target="_blank" rel="noopener">LISR</a> · <a href="https://www.diputados.gob.mx/LeyesBiblio/pdf/LSS.pdf" target="_blank" rel="noopener">LSS</a> · <a href="https://www.diputados.gob.mx/LeyesBiblio/pdf/LACP.pdf" target="_blank" rel="noopener">LACP</a> · <a href="https://www.gob.mx/condusef" target="_blank" rel="noopener">Condusef</a> · <a href="https://www.ipab.org.mx/" target="_blank" rel="noopener">IPAB</a>.</p>
   <div class="author-box">
-    <div>Desarrollado por <b><a href="https://habibapez.github.io/" target="_blank" rel="noopener">Habib Apez</a></b> · Sin cookies · Sin rastreo · 100% en tu navegador</div>
+    <div>Desarrollado por <b><a href="https://habibapez.github.io/" target="_blank" rel="noopener">Habib Apez</a></b> · Sin cookies · Sin rastreo personal · 100% en tu navegador<span id="visitCount" hidden></span></div>
     <div class="links">
       <a href="https://habibapez.github.io/" target="_blank" rel="noopener">Sitio web</a>
       <a href="https://habibapez.github.io/tools/" target="_blank" rel="noopener">Tools</a>
@@ -1108,6 +1108,32 @@ renderDebts(); renderSofs(); lft(); calc();
 
     if (updated) calc();
   } catch(_){ /* silent fallback to embedded default rates */ }
+})();
+
+/* Anonymous page visit counter (no cookies, skipped on localhost, once per browser session) */
+(async function loadVisitCounter(){
+  const el = $('visitCount');
+  if (!el || location.protocol === 'file:' || /^(localhost|127\.0\.0\.1)$/i.test(location.hostname)) return;
+  const render = n => {
+    if (!(n > 0)) return;
+    el.textContent = ` · 👁️ ${n.toLocaleString('es-MX')} ${n === 1 ? 'visita' : 'visitas'}`;
+    el.hidden = false;
+  };
+  try {
+    const cached = Number(sessionStorage.getItem('liq_visit_total'));
+    if (isFinite(cached) && cached > 0){ render(cached); return; }
+  } catch(_){}
+  try {
+    const pageUrl = encodeURIComponent('https://habibapez.github.io/tools/liquidacion/');
+    const res = await fetch(`https://hitscounter.dev/api/hit?output=json&url=${pageUrl}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const total = Number(data && data.total_hits);
+    if (isFinite(total) && total > 0){
+      try { sessionStorage.setItem('liq_visit_total', String(total)); } catch(_){}
+      render(total);
+    }
+  } catch(_){ /* silent fallback if counter service is unreachable or blocked */ }
 })();
 </script>
 </body>
