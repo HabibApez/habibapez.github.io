@@ -1,27 +1,27 @@
 {
-  "updated_at": "2026-12-23",
-  "udi": 8.99,
+  "updated_at": "2026-12-30",
+  "udi": 9.02,
   "inf": 3.88,
   "rates": {
     "liq": {
       "g": 6.0,
-      "date": "2026-12-23",
-      "src": "Estimado: tasa objetivo Banxico (6.25%, 23/12/2026) menos ~0.25% de comisión. Verifica en cetesdirecto"
+      "date": "2026-12-31",
+      "src": "Estimado: tasa objetivo Banxico (6.25%, 31/12/2026) menos ~0.25% de comisión. Verifica en cetesdirecto"
     },
     "c28": {
-      "g": 6.35,
-      "date": "2026-12-24",
-      "src": "Banxico SIE (SF43936), subasta 24/12/2026"
+      "g": 6.5,
+      "date": "2026-12-31",
+      "src": "Banxico SIE (SF43936), subasta 31/12/2026"
     },
     "c91": {
-      "g": 6.5,
-      "date": "2026-12-24",
-      "src": "Banxico SIE (SF43939), subasta 24/12/2026"
+      "g": 6.56,
+      "date": "2026-12-31",
+      "src": "Banxico SIE (SF43939), subasta 31/12/2026"
     },
     "c182": {
-      "g": 6.7,
-      "date": "2026-12-24",
-      "src": "Banxico SIE (SF43942), subasta 24/12/2026"
+      "g": 6.73,
+      "date": "2026-12-31",
+      "src": "Banxico SIE (SF43942), subasta 31/12/2026"
     },
     "c364": {
       "g": 7.03,
@@ -29,9 +29,9 @@
       "src": "Banxico SIE (SF43945), subasta 24/12/2026"
     },
     "c2y": {
-      "g": 7.78,
-      "date": "2026-12-17",
-      "src": "Banxico SIE (SF349785), subasta 17/12/2026"
+      "g": 7.97,
+      "date": "2026-12-31",
+      "src": "Banxico SIE (SF349785), subasta 31/12/2026"
     },
     "udi": {
       "g": 4.52,
